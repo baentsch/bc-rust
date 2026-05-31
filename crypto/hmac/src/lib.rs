@@ -231,14 +231,23 @@ impl Algorithm for HMAC_SHA3_512 {
     const MAX_SECURITY_STRENGTH: SecurityStrength = SecurityStrength::_256bit;
 }
 
+// The stored key buffer must be able to hold a key that is used verbatim, i.e.
+// one whose length is up to the underlying hash's *block* length (see RFC 2104
+// Section 2: only keys longer than the block length are pre-hashed first). The
+// block length can exceed the output length -- HMAC-SHA-384/512 have a 128-byte
+// block, and the HMAC-SHA3 variants have blocks of 72..=144 bytes -- so this
+// buffer must be sized to the largest supported *block*, not the largest output
+// (SHA3-224 has the largest block at 144 bytes). Sizing it to the largest output
+// length (64) instead used to overflow `init` for keys in the range
+// output_len < key_len <= block_len.
 // TODO: is there a rustacious way to extract this from HASH?
-const LARGEST_HASHER_OUTPUT_LEN: usize = 64;
+const LARGEST_HASHER_BLOCK_LEN: usize = 144;
 
 // HMAC implements RFC 2104.
 #[derive(Clone)]
 pub struct HMAC<HASH: Hash + Default> {
     hasher: HASH,
-    key: [u8; LARGEST_HASHER_OUTPUT_LEN],
+    key: [u8; LARGEST_HASHER_BLOCK_LEN],
     key_len: usize, // Doing it this way to avoid needing a vec, so that this can be made no_std friendly.
 }
 
@@ -269,7 +278,9 @@ impl<HASH: Hash + Default> HMAC<HASH> {
         // if self.key_len > self.hasher.block_bitlen() / 8 {
         //     HASH::default().hash_out(&self.key[..self.key_len], &mut padded[..self.hasher.output_len()])?;
         // } else {
-        // TODO: does this need a guard for a key_len longer than the block length?
+        // `init` has already reduced any over-block-length key to output_len via
+        // pre-hashing, so `self.key_len` is guaranteed <= block length here and
+        // this copy into the block-sized `padded` buffer cannot overflow.
         padded[..self.key_len].copy_from_slice(&self.key[..self.key_len]);
         // }
 
@@ -355,14 +366,14 @@ impl<HASH: Hash + Default> HMAC<HASH> {
 impl<HASH: Hash + Default> MAC for HMAC<HASH> {
     fn new(key: &impl KeyMaterialTrait) -> Result<Self, MACError> {
         let mut hmac =
-            Self { hasher: HASH::default(), key: [0u8; LARGEST_HASHER_OUTPUT_LEN], key_len: 0 };
+            Self { hasher: HASH::default(), key: [0u8; LARGEST_HASHER_BLOCK_LEN], key_len: 0 };
         hmac.init(key, false)?;
         Ok(hmac)
     }
 
     fn new_allow_weak_key(key: &impl KeyMaterialTrait) -> Result<Self, MACError> {
         let mut hmac =
-            Self { hasher: HASH::default(), key: [0u8; LARGEST_HASHER_OUTPUT_LEN], key_len: 0 };
+            Self { hasher: HASH::default(), key: [0u8; LARGEST_HASHER_BLOCK_LEN], key_len: 0 };
         hmac.init(key, true)?;
         Ok(hmac)
     }
